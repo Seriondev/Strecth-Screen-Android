@@ -1,4 +1,4 @@
-name: VizkoStretch v2.0.1
+name: VizkoStretch v2.1.0
 on:
   workflow_dispatch:
   push:
@@ -44,8 +44,8 @@ jobs:
                   applicationId 'com.vizko.stretch'
                   minSdk 30
                   targetSdk 34
-                  versionCode 201
-                  versionName '2.0.1'
+                  versionCode 210
+                  versionName '2.1.0'
               }
               buildFeatures { aidl true; buildConfig true }
               compileOptions {
@@ -91,6 +91,7 @@ jobs:
           package com.vizko.stretch;
           import android.view.Surface;
           import android.view.MotionEvent;
+          import android.view.KeyEvent;
           interface IStretch {
               void destroy() = 16777114;
               int create(in Surface s, int w, int h, int dpi) = 1;
@@ -99,6 +100,8 @@ jobs:
               void touch(in MotionEvent e) = 4;
               void back() = 5;
               void release() = 6;
+              void mouse(in MotionEvent e, int button) = 7;
+              void key(in KeyEvent e) = 8;
           }
           EOF
 
@@ -154,6 +157,8 @@ jobs:
                       int flags = 1 | 2 | 8 | (1 << 6) | (1 << 8);
                       if (Build.VERSION.SDK_INT >= 33) flags |= (1 << 10) | (1 << 11) | (1 << 12) | (1 << 13);
                       if (Build.VERSION.SDK_INT >= 34) flags |= (1 << 14);
+                      // jangan rebut fokus, supaya keyboard/mouse tetap masuk ke VizkoStretch
+                      if (Build.VERSION.SDK_INT >= 35) flags |= (1 << 16);
                       display = dm.createVirtualDisplay("VizkoStretch", w, h, dpi, s, flags);
                       id = display.getDisplay().getDisplayId();
                   } catch (Throwable t) {
@@ -202,6 +207,16 @@ jobs:
 
               @Override public void touch(MotionEvent e) { if (id >= 0) inject(e); }
 
+              @Override public void mouse(MotionEvent e, int button) {
+                  if (id < 0) return;
+                  try {
+                      if (button != 0) MotionEvent.class.getMethod("setActionButton", int.class).invoke(e, button);
+                  } catch (Exception ex) { android.util.Log.e("VizkoStretch", "button", ex); }
+                  inject(e);
+              }
+
+              @Override public void key(KeyEvent e) { if (id >= 0) inject(new KeyEvent(e)); }
+
               @Override public void back() {
                   if (id < 0) return;
                   long t = SystemClock.uptimeMillis();
@@ -236,7 +251,7 @@ jobs:
           import rikka.shizuku.Shizuku;
 
           public class MainActivity extends AppCompatActivity {
-              private final int[][] RES = {{1280, 720}, {1600, 900}, {1920, 1080}, {1440, 1080}, {1024, 768}, {960, 540}};
+              private final int[][] RES = {{4, 3}, {16, 10}, {3, 2}, {5, 4}, {16, 9}, {1, 1}};
               private final List<ResolveInfo> all = new ArrayList<>(), shown = new ArrayList<>();
               private ArrayAdapter<String> adapter;
               private Spinner spinner;
@@ -265,7 +280,7 @@ jobs:
 
                   spinner = new Spinner(this);
                   String[] labels = new String[RES.length];
-                  for (int i = 0; i < RES.length; i++) labels[i] = RES[i][0] + " x " + RES[i][1];
+                  for (int i = 0; i < RES.length; i++) labels[i] = "Rasio " + RES[i][0] + ":" + RES[i][1];
                   spinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, labels));
                   root.addView(spinner);
 
@@ -299,8 +314,12 @@ jobs:
                       }
                       ActivityInfo a = shown.get(pos).activityInfo;
                       int[] r = RES[spinner.getSelectedItemPosition()];
+                      // resolusi layar saat ini (termasuk hasil resolution changer) jadi patokan
+                      android.graphics.Rect s = getWindowManager().getMaximumWindowMetrics().getBounds();
+                      int base = Math.min(s.width(), s.height());
+                      int width = (base * r[0] / r[1]) & ~1;
                       startActivity(new Intent(this, StretchActivity.class)
-                              .putExtra("w", r[0]).putExtra("h", r[1])
+                              .putExtra("w", width).putExtra("h", base)
                               .putExtra("pkg", a.packageName)
                               .putExtra("cmp", a.packageName + "/" + a.name));
                   });
@@ -339,6 +358,9 @@ jobs:
               private Surface surface;
               private boolean started;
               private int w, h;
+              private float cx, cy;
+              private boolean wantCapture = true;
+              private TextView cursor;
               private Shizuku.UserServiceArgs args;
 
               private final ServiceConnection conn = new ServiceConnection() {
@@ -364,7 +386,16 @@ jobs:
                   // buffer 16:9, view fullscreen: hasilnya ditarik tanpa bar hitam
                   view.getHolder().setFixedSize(w, h);
                   view.getHolder().addCallback(this);
-                  view.setOnTouchListener((v, e) -> { send(e); return true; });
+                  view.setOnTouchListener((v, e) -> {
+                      if (e.isFromSource(InputDevice.SOURCE_MOUSE)) capture();
+                      else send(e);
+                      return true;
+                  });
+                  view.setFocusable(true);
+                  view.setFocusableInTouchMode(true);
+                  view.setOnCapturedPointerListener((v, e) -> { mouseInput(e); return true; });
+                  cx = w / 2f;
+                  cy = h / 2f;
                   root.addView(view, new FrameLayout.LayoutParams(-1, -1));
 
                   TextView close = new TextView(this);
@@ -374,6 +405,13 @@ jobs:
                   close.setPadding(30, 10, 30, 10);
                   close.setOnClickListener(v -> finish());
                   root.addView(close, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+                  cursor = new TextView(this);
+                  cursor.setText("➤");
+                  cursor.setRotation(-135);
+                  cursor.setTextColor(0xffffffff);
+                  cursor.setShadowLayer(4, 0, 0, 0xff000000);
+                  cursor.setVisibility(View.GONE);
+                  root.addView(cursor, new FrameLayout.LayoutParams(-2, -2));
                   setContentView(root);
 
                   args = new Shizuku.UserServiceArgs(new ComponentName(this, ShellService.class))
@@ -419,12 +457,80 @@ jobs:
                   m.recycle();
               }
 
+              private void capture() {
+                  if (!wantCapture) return;
+                  view.requestFocus();
+                  view.requestPointerCapture();
+              }
+
+              @Override public void onPointerCaptureChanged(boolean has) {
+                  if (cursor != null) cursor.setVisibility(has ? View.VISIBLE : View.GONE);
+              }
+
+              /** Delta mouse diubah jadi posisi kursor di layar virtual. */
+              private void mouseInput(MotionEvent e) {
+                  if (service == null || !started) return;
+                  int action = e.getActionMasked();
+                  float dx = 0, dy = 0;
+                  if (action == MotionEvent.ACTION_MOVE) {
+                      for (int i = 0; i < e.getHistorySize(); i++) {
+                          dx += e.getHistoricalX(i);
+                          dy += e.getHistoricalY(i);
+                      }
+                      dx += e.getX();
+                      dy += e.getY();
+                      action = e.getButtonState() != 0 ? MotionEvent.ACTION_MOVE : MotionEvent.ACTION_HOVER_MOVE;
+                  }
+                  cx = Math.max(0, Math.min(w - 1, cx + dx));
+                  cy = Math.max(0, Math.min(h - 1, cy + dy));
+                  cursor.setX(cx * view.getWidth() / w);
+                  cursor.setY(cy * view.getHeight() / h);
+
+                  MotionEvent.PointerProperties p = new MotionEvent.PointerProperties();
+                  p.id = 0;
+                  p.toolType = MotionEvent.TOOL_TYPE_MOUSE;
+                  MotionEvent.PointerCoords c = new MotionEvent.PointerCoords();
+                  c.x = cx;
+                  c.y = cy;
+                  c.pressure = e.getButtonState() != 0 ? 1f : 0f;
+                  c.setAxisValue(MotionEvent.AXIS_RELATIVE_X, dx);
+                  c.setAxisValue(MotionEvent.AXIS_RELATIVE_Y, dy);
+                  c.setAxisValue(MotionEvent.AXIS_VSCROLL, e.getAxisValue(MotionEvent.AXIS_VSCROLL));
+                  c.setAxisValue(MotionEvent.AXIS_HSCROLL, e.getAxisValue(MotionEvent.AXIS_HSCROLL));
+                  MotionEvent m = MotionEvent.obtain(e.getDownTime(), e.getEventTime(), action, 1,
+                          new MotionEvent.PointerProperties[]{p}, new MotionEvent.PointerCoords[]{c},
+                          e.getMetaState(), e.getButtonState(), 1f, 1f, 0, 0, InputDevice.SOURCE_MOUSE, 0);
+                  try { service.mouse(m, e.getActionButton()); } catch (Exception ignored) {}
+                  m.recycle();
+              }
+
+              @Override public boolean dispatchKeyEvent(KeyEvent e) {
+                  int k = e.getKeyCode();
+                  // F12: lepas / ambil lagi mouse
+                  if (k == KeyEvent.KEYCODE_F12) {
+                      if (e.getAction() == KeyEvent.ACTION_UP) {
+                          wantCapture = !wantCapture;
+                          if (wantCapture) capture(); else view.releasePointerCapture();
+                      }
+                      return true;
+                  }
+                  InputDevice d = e.getDevice();
+                  boolean keyboard = d != null && d.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC;
+                  // klik kanan mouse kadang ikut mengirim BACK, buang
+                  if (k == KeyEvent.KEYCODE_BACK && e.isFromSource(InputDevice.SOURCE_MOUSE)) return true;
+                  if (!keyboard || k == KeyEvent.KEYCODE_VOLUME_UP || k == KeyEvent.KEYCODE_VOLUME_DOWN
+                          || k == KeyEvent.KEYCODE_POWER) return super.dispatchKeyEvent(e);
+                  try { if (service != null) service.key(e); } catch (Exception ignored) {}
+                  return true;
+              }
+
               @Override public void onBackPressed() {
                   try { if (service != null) service.back(); } catch (Exception ignored) {}
               }
 
               @Override public void onWindowFocusChanged(boolean f) {
                   super.onWindowFocusChanged(f);
+                  if (f && view != null) view.post(this::capture);
                   WindowInsetsController c = getWindow().getInsetsController();
                   if (f && c != null) {
                       c.hide(WindowInsets.Type.systemBars());
@@ -458,5 +564,5 @@ jobs:
         run: gradle :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: VizkoStretch-v2.0.1
+          name: VizkoStretch-v2.1.0
           path: app/build/outputs/apk/debug/app-debug.apk
