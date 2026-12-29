@@ -1,4 +1,4 @@
-name: VizkoStretch v2.1.0
+name: VizkoStretch v2.1.1
 on:
   workflow_dispatch:
   push:
@@ -44,8 +44,8 @@ jobs:
                   applicationId 'com.vizko.stretch'
                   minSdk 30
                   targetSdk 34
-                  versionCode 210
-                  versionName '2.1.0'
+                  versionCode 211
+                  versionName '2.1.1'
               }
               buildFeatures { aidl true; buildConfig true }
               compileOptions {
@@ -161,12 +161,31 @@ jobs:
                       if (Build.VERSION.SDK_INT >= 35) flags |= (1 << 16);
                       display = dm.createVirtualDisplay("VizkoStretch", w, h, dpi, s, flags);
                       id = display.getDisplay().getDisplayId();
+                      showImeHere();
                   } catch (Throwable t) {
                       Throwable r = t;
                       while (r.getCause() != null) r = r.getCause();
                       throw new IllegalStateException(r.toString());
                   }
                   return id;
+              }
+
+              /** Keyboard virtual (Gboard dll) muncul di layar virtual ini. */
+              private void showImeHere() {
+                  try {
+                      Object binder = Class.forName("android.os.ServiceManager")
+                              .getMethod("getService", String.class).invoke(null, "window");
+                      Object wm = Class.forName("android.view.IWindowManager$Stub")
+                              .getMethod("asInterface", IBinder.class).invoke(null, binder);
+                      if (Build.VERSION.SDK_INT >= 31) {
+                          // 0 = DISPLAY_IME_POLICY_LOCAL
+                          wm.getClass().getMethod("setDisplayImePolicy", int.class, int.class).invoke(wm, id, 0);
+                      } else {
+                          wm.getClass().getMethod("setShouldShowIme", int.class, boolean.class).invoke(wm, id, true);
+                      }
+                  } catch (Exception e) {
+                      android.util.Log.e("VizkoStretch", "ime", e);
+                  }
               }
 
               @Override public synchronized void setSurface(Surface s) {
@@ -564,5 +583,5 @@ jobs:
         run: gradle :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: VizkoStretch-v2.1.0
+          name: VizkoStretch-v2.1.1
           path: app/build/outputs/apk/debug/app-debug.apk
