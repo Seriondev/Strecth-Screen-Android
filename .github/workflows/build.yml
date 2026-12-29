@@ -1,0 +1,462 @@
+name: VizkoStretch v2.0.0
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Tulis source
+        run: |
+          J=app/src/main/java/com/vizko/stretch
+          A=app/src/main/aidl/com/vizko/stretch
+          mkdir -p $J $A
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2g
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.vizko.stretch'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.vizko.stretch'
+                  minSdk 30
+                  targetSdk 34
+                  versionCode 200
+                  versionName '2.0.0'
+              }
+              buildFeatures { aidl true; buildConfig true }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          dependencies {
+              implementation 'com.google.android.material:material:1.12.0'
+              implementation 'dev.rikka.shizuku:api:13.1.5'
+              implementation 'dev.rikka.shizuku:provider:13.1.5'
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <queries>
+              <intent>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+              </intent>
+            </queries>
+            <application android:label="VizkoStretch"
+                android:theme="@style/Theme.Material3.DynamicColors.Dark.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <activity android:name=".StretchActivity"
+                  android:screenOrientation="sensorLandscape"
+                  android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|uiMode|density"/>
+              <provider android:name="rikka.shizuku.ShizukuProvider"
+                  android:authorities="${applicationId}.shizuku"
+                  android:multiprocess="false" android:enabled="true" android:exported="true"
+                  android:permission="android.permission.INTERACT_ACROSS_USERS_FULL"/>
+            </application>
+          </manifest>
+          EOF
+
+          cat > $A/IStretch.aidl <<'EOF'
+          package com.vizko.stretch;
+          import android.view.Surface;
+          import android.view.MotionEvent;
+          interface IStretch {
+              void destroy() = 16777114;
+              int create(in Surface s, int w, int h, int dpi) = 1;
+              void setSurface(in Surface s) = 2;
+              String launch(String pkg, String component) = 3;
+              void touch(in MotionEvent e) = 4;
+              void back() = 5;
+              void release() = 6;
+          }
+          EOF
+
+          cat > $J/ShellService.java <<'EOF'
+          package com.vizko.stretch;
+
+          import android.content.*;
+          import android.hardware.display.*;
+          import android.os.*;
+          import android.view.*;
+          import java.io.*;
+          import java.lang.reflect.*;
+
+          /** Jalan di proses Shizuku (uid shell). */
+          public class ShellService extends IStretch.Stub {
+              private VirtualDisplay display;
+              private int id = -1;
+
+              public ShellService() {}
+
+              static class ShellContext extends ContextWrapper {
+                  ShellContext(Context c) { super(c); }
+                  @Override public String getPackageName() { return "com.android.shell"; }
+                  @Override public String getOpPackageName() { return "com.android.shell"; }
+                  @Override public Context getApplicationContext() { return this; }
+                  @Override public AttributionSource getAttributionSource() {
+                      return new AttributionSource.Builder(2000).setPackageName("com.android.shell").build();
+                  }
+              }
+
+              private static Context systemContext() throws Exception {
+                  if (Looper.getMainLooper() == null) Looper.prepareMainLooper();
+                  Class<?> at = Class.forName("android.app.ActivityThread");
+                  Object thread = at.getMethod("currentActivityThread").invoke(null);
+                  if (thread == null) {
+                      Constructor<?> c = at.getDeclaredConstructor();
+                      c.setAccessible(true);
+                      thread = c.newInstance();
+                      Field f = at.getDeclaredField("sCurrentActivityThread");
+                      f.setAccessible(true);
+                      f.set(null, thread);
+                  }
+                  return (Context) at.getMethod("getSystemContext").invoke(thread);
+              }
+
+              @Override public synchronized int create(Surface s, int w, int h, int dpi) {
+                  release();
+                  try {
+                      Constructor<DisplayManager> c = DisplayManager.class.getDeclaredConstructor(Context.class);
+                      c.setAccessible(true);
+                      DisplayManager dm = c.newInstance(new ShellContext(systemContext()));
+                      // PUBLIC, PRESENTATION, OWN_CONTENT_ONLY, SUPPORTS_TOUCH, DESTROY_CONTENT
+                      int flags = 1 | 2 | 8 | (1 << 6) | (1 << 8);
+                      if (Build.VERSION.SDK_INT >= 33) flags |= (1 << 10) | (1 << 11) | (1 << 12) | (1 << 13);
+                      if (Build.VERSION.SDK_INT >= 34) flags |= (1 << 14);
+                      display = dm.createVirtualDisplay("VizkoStretch", w, h, dpi, s, flags);
+                      id = display.getDisplay().getDisplayId();
+                  } catch (Throwable t) {
+                      Throwable r = t;
+                      while (r.getCause() != null) r = r.getCause();
+                      throw new IllegalStateException(r.toString());
+                  }
+                  return id;
+              }
+
+              @Override public synchronized void setSurface(Surface s) {
+                  if (display != null) display.setSurface(s);
+              }
+
+              private String run(String... cmd) {
+                  try {
+                      Process p = new ProcessBuilder(cmd).redirectErrorStream(true).start();
+                      StringBuilder out = new StringBuilder();
+                      BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()));
+                      for (String l; (l = r.readLine()) != null; ) out.append(l).append('\n');
+                      p.waitFor();
+                      return out.toString();
+                  } catch (Exception e) { return e.toString(); }
+              }
+
+              @Override public String launch(String pkg, String component) {
+                  run("am", "force-stop", pkg);
+                  return run("am", "start", "--display", String.valueOf(id),
+                          "-a", "android.intent.action.MAIN",
+                          "-c", "android.intent.category.LAUNCHER",
+                          "-f", "0x10000000", "-n", component);
+              }
+
+              private void inject(InputEvent e) {
+                  try {
+                      InputEvent.class.getMethod("setDisplayId", int.class).invoke(e, id);
+                      Class<?> c = Class.forName(Build.VERSION.SDK_INT >= 34
+                              ? "android.hardware.input.InputManagerGlobal"
+                              : "android.hardware.input.InputManager");
+                      Object im = c.getMethod("getInstance").invoke(null);
+                      c.getMethod("injectInputEvent", InputEvent.class, int.class).invoke(im, e, 0);
+                  } catch (Exception ex) {
+                      android.util.Log.e("VizkoStretch", "inject", ex);
+                  }
+              }
+
+              @Override public void touch(MotionEvent e) { if (id >= 0) inject(e); }
+
+              @Override public void back() {
+                  if (id < 0) return;
+                  long t = SystemClock.uptimeMillis();
+                  for (int a = 0; a <= 1; a++) {
+                      inject(new KeyEvent(t, t, a, KeyEvent.KEYCODE_BACK, 0, 0, -1, 0, 0,
+                              InputDevice.SOURCE_KEYBOARD));
+                  }
+              }
+
+              @Override public synchronized void release() {
+                  if (display != null) display.release();
+                  display = null;
+                  id = -1;
+              }
+
+              @Override public void destroy() { release(); System.exit(0); }
+          }
+          EOF
+
+          cat > $J/MainActivity.java <<'EOF'
+          package com.vizko.stretch;
+
+          import android.content.*;
+          import android.content.pm.*;
+          import android.os.Bundle;
+          import android.text.*;
+          import android.widget.*;
+          import androidx.appcompat.app.AppCompatActivity;
+          import com.google.android.material.button.MaterialButton;
+          import com.google.android.material.textfield.*;
+          import java.util.*;
+          import rikka.shizuku.Shizuku;
+
+          public class MainActivity extends AppCompatActivity {
+              private final int[][] RES = {{1280, 720}, {1600, 900}, {1920, 1080}, {1440, 1080}, {1024, 768}, {960, 540}};
+              private final List<ResolveInfo> all = new ArrayList<>(), shown = new ArrayList<>();
+              private ArrayAdapter<String> adapter;
+              private Spinner spinner;
+
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  int p = (int) (16 * getResources().getDisplayMetrics().density);
+                  LinearLayout root = new LinearLayout(this);
+                  root.setOrientation(LinearLayout.VERTICAL);
+                  root.setPadding(p, p, p, p);
+                  root.setFitsSystemWindows(true);
+
+                  TextView title = new TextView(this);
+                  title.setText("VizkoStretch");
+                  title.setTextSize(28);
+                  root.addView(title);
+
+                  MaterialButton grant = new MaterialButton(this);
+                  grant.setText("Beri Izin Shizuku");
+                  grant.setOnClickListener(v -> {
+                      if (!Shizuku.pingBinder()) toast("Jalankan Shizuku dulu");
+                      else if (Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED) toast("Sudah diizinkan");
+                      else Shizuku.requestPermission(1);
+                  });
+                  root.addView(grant);
+
+                  spinner = new Spinner(this);
+                  String[] labels = new String[RES.length];
+                  for (int i = 0; i < RES.length; i++) labels[i] = RES[i][0] + " x " + RES[i][1];
+                  spinner.setAdapter(new ArrayAdapter<>(this, android.R.layout.simple_spinner_dropdown_item, labels));
+                  root.addView(spinner);
+
+                  TextInputLayout box = new TextInputLayout(this);
+                  box.setHint("Cari aplikasi");
+                  TextInputEditText search = new TextInputEditText(box.getContext());
+                  box.addView(search);
+                  root.addView(box);
+
+                  ListView list = new ListView(this);
+                  adapter = new ArrayAdapter<>(this, android.R.layout.simple_list_item_1, new ArrayList<>());
+                  list.setAdapter(adapter);
+                  root.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+                  setContentView(root);
+
+                  Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
+                  all.addAll(getPackageManager().queryIntentActivities(q, 0));
+                  all.sort(Comparator.comparing(r -> r.loadLabel(getPackageManager()).toString().toLowerCase()));
+                  filter("");
+
+                  search.addTextChangedListener(new TextWatcher() {
+                      public void beforeTextChanged(CharSequence s, int a, int c, int d) {}
+                      public void onTextChanged(CharSequence s, int a, int c, int d) { filter(s.toString()); }
+                      public void afterTextChanged(Editable e) {}
+                  });
+
+                  list.setOnItemClickListener((l, v, pos, i) -> {
+                      if (!Shizuku.pingBinder() || Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                          toast("Beri izin Shizuku dulu");
+                          return;
+                      }
+                      ActivityInfo a = shown.get(pos).activityInfo;
+                      int[] r = RES[spinner.getSelectedItemPosition()];
+                      startActivity(new Intent(this, StretchActivity.class)
+                              .putExtra("w", r[0]).putExtra("h", r[1])
+                              .putExtra("pkg", a.packageName)
+                              .putExtra("cmp", a.packageName + "/" + a.name));
+                  });
+              }
+
+              private void filter(String s) {
+                  shown.clear();
+                  adapter.clear();
+                  for (ResolveInfo r : all) {
+                      String name = r.loadLabel(getPackageManager()).toString();
+                      if (r.activityInfo.packageName.equals(getPackageName())) continue;
+                      if (name.toLowerCase().contains(s.toLowerCase())) {
+                          shown.add(r);
+                          adapter.add(name);
+                      }
+                  }
+              }
+
+              private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+          }
+          EOF
+
+          cat > $J/StretchActivity.java <<'EOF'
+          package com.vizko.stretch;
+
+          import android.content.*;
+          import android.os.*;
+          import android.view.*;
+          import android.widget.*;
+          import androidx.appcompat.app.AppCompatActivity;
+          import rikka.shizuku.Shizuku;
+
+          public class StretchActivity extends AppCompatActivity implements SurfaceHolder.Callback {
+              private IStretch service;
+              private SurfaceView view;
+              private Surface surface;
+              private boolean started;
+              private int w, h;
+              private Shizuku.UserServiceArgs args;
+
+              private final ServiceConnection conn = new ServiceConnection() {
+                  public void onServiceConnected(ComponentName n, IBinder binder) {
+                      service = IStretch.Stub.asInterface(binder);
+                      attach();
+                  }
+                  public void onServiceDisconnected(ComponentName n) { service = null; finish(); }
+              };
+
+              @Override protected void onCreate(Bundle b) {
+                  super.onCreate(b);
+                  w = getIntent().getIntExtra("w", 1280);
+                  h = getIntent().getIntExtra("h", 720);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                  WindowManager.LayoutParams lp = getWindow().getAttributes();
+                  lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+                  getWindow().setAttributes(lp);
+                  getWindow().setDecorFitsSystemWindows(false);
+
+                  FrameLayout root = new FrameLayout(this);
+                  view = new SurfaceView(this);
+                  // buffer 16:9, view fullscreen: hasilnya ditarik tanpa bar hitam
+                  view.getHolder().setFixedSize(w, h);
+                  view.getHolder().addCallback(this);
+                  view.setOnTouchListener((v, e) -> { send(e); return true; });
+                  root.addView(view, new FrameLayout.LayoutParams(-1, -1));
+
+                  TextView close = new TextView(this);
+                  close.setText("✕");
+                  close.setTextSize(18);
+                  close.setAlpha(0.35f);
+                  close.setPadding(30, 10, 30, 10);
+                  close.setOnClickListener(v -> finish());
+                  root.addView(close, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+                  setContentView(root);
+
+                  args = new Shizuku.UserServiceArgs(new ComponentName(this, ShellService.class))
+                          .daemon(false).processNameSuffix("shell").version(BuildConfig.VERSION_CODE);
+                  Shizuku.bindUserService(args, conn);
+              }
+
+              private void attach() {
+                  if (service == null || surface == null) return;
+                  try {
+                      if (started) {
+                          service.setSurface(surface);
+                          return;
+                      }
+                      int dpi = Math.max(120, Math.min(w, h) * 160 / 360);
+                      service.create(surface, w, h, dpi);
+                      started = true;
+                      String out = service.launch(getIntent().getStringExtra("pkg"), getIntent().getStringExtra("cmp"));
+                      if (out.contains("Error") || out.contains("Exception")) toast(out);
+                  } catch (Exception e) {
+                      toast("Gagal: " + e.getMessage());
+                      finish();
+                  }
+              }
+
+              private void send(MotionEvent e) {
+                  if (service == null || !started) return;
+                  int n = e.getPointerCount();
+                  MotionEvent.PointerProperties[] props = new MotionEvent.PointerProperties[n];
+                  MotionEvent.PointerCoords[] coords = new MotionEvent.PointerCoords[n];
+                  float sx = (float) w / view.getWidth(), sy = (float) h / view.getHeight();
+                  for (int i = 0; i < n; i++) {
+                      props[i] = new MotionEvent.PointerProperties();
+                      e.getPointerProperties(i, props[i]);
+                      coords[i] = new MotionEvent.PointerCoords();
+                      e.getPointerCoords(i, coords[i]);
+                      coords[i].x *= sx;
+                      coords[i].y *= sy;
+                  }
+                  MotionEvent m = MotionEvent.obtain(e.getDownTime(), e.getEventTime(), e.getAction(), n,
+                          props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+                  try { service.touch(m); } catch (Exception ignored) {}
+                  m.recycle();
+              }
+
+              @Override public void onBackPressed() {
+                  try { if (service != null) service.back(); } catch (Exception ignored) {}
+              }
+
+              @Override public void onWindowFocusChanged(boolean f) {
+                  super.onWindowFocusChanged(f);
+                  WindowInsetsController c = getWindow().getInsetsController();
+                  if (f && c != null) {
+                      c.hide(WindowInsets.Type.systemBars());
+                      c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                  }
+              }
+
+              public void surfaceCreated(SurfaceHolder holder) {}
+              public void surfaceChanged(SurfaceHolder holder, int f, int width, int height) {
+                  if (width != w || height != h) return;
+                  surface = holder.getSurface();
+                  attach();
+              }
+              public void surfaceDestroyed(SurfaceHolder holder) {
+                  surface = null;
+                  try { if (service != null) service.setSurface(null); } catch (Exception ignored) {}
+              }
+
+              @Override protected void onDestroy() {
+                  try {
+                      if (service != null) service.release();
+                      Shizuku.unbindUserService(args, conn, true);
+                  } catch (Exception ignored) {}
+                  super.onDestroy();
+              }
+
+              private void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+          }
+          EOF
+      - name: Build APK
+        run: gradle :app:assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: VizkoStretch-v2.0.0
+          path: app/build/outputs/apk/debug/app-debug.apk
