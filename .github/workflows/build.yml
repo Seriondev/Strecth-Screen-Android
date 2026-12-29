@@ -1,4 +1,4 @@
-name: VizkoStretch v2.1.1
+name: VizkoStretch v2.1.2
 on:
   workflow_dispatch:
   push:
@@ -44,8 +44,8 @@ jobs:
                   applicationId 'com.vizko.stretch'
                   minSdk 30
                   targetSdk 34
-                  versionCode 211
-                  versionName '2.1.1'
+                  versionCode 212
+                  versionName '2.1.2'
               }
               buildFeatures { aidl true; buildConfig true }
               compileOptions {
@@ -161,31 +161,12 @@ jobs:
                       if (Build.VERSION.SDK_INT >= 35) flags |= (1 << 16);
                       display = dm.createVirtualDisplay("VizkoStretch", w, h, dpi, s, flags);
                       id = display.getDisplay().getDisplayId();
-                      showImeHere();
                   } catch (Throwable t) {
                       Throwable r = t;
                       while (r.getCause() != null) r = r.getCause();
                       throw new IllegalStateException(r.toString());
                   }
                   return id;
-              }
-
-              /** Keyboard virtual (Gboard dll) muncul di layar virtual ini. */
-              private void showImeHere() {
-                  try {
-                      Object binder = Class.forName("android.os.ServiceManager")
-                              .getMethod("getService", String.class).invoke(null, "window");
-                      Object wm = Class.forName("android.view.IWindowManager$Stub")
-                              .getMethod("asInterface", IBinder.class).invoke(null, binder);
-                      if (Build.VERSION.SDK_INT >= 31) {
-                          // 0 = DISPLAY_IME_POLICY_LOCAL
-                          wm.getClass().getMethod("setDisplayImePolicy", int.class, int.class).invoke(wm, id, 0);
-                      } else {
-                          wm.getClass().getMethod("setShouldShowIme", int.class, boolean.class).invoke(wm, id, true);
-                      }
-                  } catch (Exception e) {
-                      android.util.Log.e("VizkoStretch", "ime", e);
-                  }
               }
 
               @Override public synchronized void setSurface(Surface s) {
@@ -380,6 +361,7 @@ jobs:
               private float cx, cy;
               private boolean wantCapture = true;
               private TextView cursor;
+              private View typer;
               private Shizuku.UserServiceArgs args;
 
               private final ServiceConnection conn = new ServiceConnection() {
@@ -423,7 +405,22 @@ jobs:
                   close.setAlpha(0.35f);
                   close.setPadding(30, 10, 30, 10);
                   close.setOnClickListener(v -> finish());
-                  root.addView(close, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+                  TextView kb = new TextView(this);
+                  kb.setText("⌨");
+                  kb.setTextSize(22);
+                  kb.setAlpha(0.45f);
+                  kb.setPadding(40, 6, 40, 6);
+                  kb.setOnClickListener(v -> toggleKeyboard());
+
+                  LinearLayout bar = new LinearLayout(this);
+                  bar.setGravity(Gravity.CENTER_VERTICAL);
+                  bar.addView(kb);
+                  bar.addView(close);
+                  root.addView(bar, new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+
+                  typer = new Typer(this);
+                  root.addView(typer, new FrameLayout.LayoutParams(1, 1));
+                  getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
                   cursor = new TextView(this);
                   cursor.setText("➤");
                   cursor.setRotation(-135);
@@ -474,6 +471,68 @@ jobs:
                           props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
                   try { service.touch(m); } catch (Exception ignored) {}
                   m.recycle();
+              }
+
+              private void toggleKeyboard() {
+                  android.view.inputmethod.InputMethodManager im =
+                          (android.view.inputmethod.InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                  WindowInsets in = typer.getRootWindowInsets();
+                  if (in != null && in.isVisible(WindowInsets.Type.ime())) {
+                      im.hideSoftInputFromWindow(typer.getWindowToken(), 0);
+                      view.requestFocus();
+                  } else {
+                      typer.requestFocus();
+                      im.showSoftInput(typer, 0);
+                  }
+              }
+
+              private void forward(KeyEvent e) {
+                  KeyEvent k = new KeyEvent(e.getDownTime(), e.getEventTime(), e.getAction(), e.getKeyCode(),
+                          e.getRepeatCount(), e.getMetaState(), -1, e.getScanCode(), e.getFlags(),
+                          InputDevice.SOURCE_KEYBOARD);
+                  try { if (service != null) service.key(k); } catch (Exception ignored) {}
+              }
+
+              private void tap(int code) {
+                  long t = SystemClock.uptimeMillis();
+                  forward(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, code, 0));
+                  forward(new KeyEvent(t, t, KeyEvent.ACTION_UP, code, 0));
+              }
+
+              /** View kecil tak terlihat yang menerima ketikan Gboard. */
+              private class Typer extends View {
+                  Typer(Context c) {
+                      super(c);
+                      setFocusable(true);
+                      setFocusableInTouchMode(true);
+                  }
+
+                  @Override public boolean onCheckIsTextEditor() { return true; }
+
+                  @Override public android.view.inputmethod.InputConnection onCreateInputConnection(
+                          android.view.inputmethod.EditorInfo info) {
+                      info.inputType = android.text.InputType.TYPE_CLASS_TEXT
+                              | android.text.InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD;
+                      info.imeOptions = android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                              | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN;
+                      return new android.view.inputmethod.BaseInputConnection(this, false) {
+                          @Override public boolean commitText(CharSequence text, int pos) {
+                              KeyCharacterMap map = KeyCharacterMap.load(KeyCharacterMap.VIRTUAL_KEYBOARD);
+                              for (char ch : text.toString().toCharArray()) {
+                                  if (ch == '\n') { tap(KeyEvent.KEYCODE_ENTER); continue; }
+                                  KeyEvent[] events = map.getEvents(new char[]{ch});
+                                  if (events != null) for (KeyEvent e : events) forward(e);
+                              }
+                              return true;
+                          }
+                          @Override public boolean deleteSurroundingText(int before, int after) {
+                              for (int i = 0; i < before; i++) tap(KeyEvent.KEYCODE_DEL);
+                              return true;
+                          }
+                          @Override public boolean sendKeyEvent(KeyEvent e) { forward(e); return true; }
+                          @Override public boolean performEditorAction(int a) { tap(KeyEvent.KEYCODE_ENTER); return true; }
+                      };
+                  }
               }
 
               private void capture() {
@@ -583,5 +642,5 @@ jobs:
         run: gradle :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: VizkoStretch-v2.1.1
+          name: VizkoStretch-v2.1.2
           path: app/build/outputs/apk/debug/app-debug.apk
