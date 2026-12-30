@@ -1,4 +1,4 @@
-name: VizkoStretch v2.1.4
+name: VizkoStretch v2.1.5
 on:
   workflow_dispatch:
   push:
@@ -44,8 +44,8 @@ jobs:
                   applicationId 'com.vizko.stretch'
                   minSdk 30
                   targetSdk 34
-                  versionCode 214
-                  versionName '2.1.4'
+                  versionCode 215
+                  versionName '2.1.5'
               }
               buildFeatures { aidl true; buildConfig true }
               compileOptions {
@@ -387,6 +387,12 @@ jobs:
                   float max = 60;
                   for (Display.Mode mode : getDisplay().getSupportedModes()) max = Math.max(max, mode.getRefreshRate());
                   lp.preferredRefreshRate = max;
+                  Display.Mode now = getDisplay().getMode();
+                  for (Display.Mode mode : getDisplay().getSupportedModes()) {
+                      if (mode.getPhysicalWidth() == now.getPhysicalWidth()
+                              && mode.getPhysicalHeight() == now.getPhysicalHeight()
+                              && mode.getRefreshRate() >= max - 0.5f) lp.preferredDisplayModeId = mode.getModeId();
+                  }
                   lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
                   getWindow().setAttributes(lp);
                   getWindow().setDecorFitsSystemWindows(false);
@@ -430,10 +436,24 @@ jobs:
                   typer = new Typer(this);
                   root.addView(typer, new FrameLayout.LayoutParams(1, 1));
                   getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
-                  cursor = new Arrow(this);
+                  TextView arrow = new TextView(this);
+                  arrow.setText("➤");
+                  arrow.setRotation(-135);
+                  arrow.setTextColor(0xffffffff);
+                  arrow.setShadowLayer(4, 0, 0, 0xff000000);
+                  cursor = arrow;
                   cursor.setVisibility(View.GONE);
-                  int size = (int) (28 * getResources().getDisplayMetrics().density);
-                  root.addView(cursor, new FrameLayout.LayoutParams(size, size));
+                  root.addView(cursor, new FrameLayout.LayoutParams(-2, -2));
+                  // gambar ulang 1 titik tiap frame, supaya layar tidak turun refresh rate saat diam
+                  View tick = new View(this) {
+                      private boolean flip;
+                      @Override protected void onDraw(android.graphics.Canvas c) {
+                          flip = !flip;
+                          c.drawColor(flip ? 0x02000000 : 0x01000000);
+                          postInvalidateOnAnimation();
+                      }
+                  };
+                  root.addView(tick, new FrameLayout.LayoutParams(2, 2, Gravity.BOTTOM | Gravity.END));
                   setContentView(root);
 
                   args = new Shizuku.UserServiceArgs(new ComponentName(this, ShellService.class))
@@ -480,30 +500,6 @@ jobs:
                           props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
                   try { service.touch(m); } catch (Exception ignored) {}
                   m.recycle();
-              }
-
-              /** Kursor panah, ujungnya tepat di pojok kiri atas view (titik klik). */
-              private static class Arrow extends View {
-                  private final android.graphics.Paint paint = new android.graphics.Paint(1);
-                  private final android.graphics.Path path = new android.graphics.Path();
-                  Arrow(Context c) {
-                      super(c);
-                      float[] p = {0, 0, 0, 96, 23, 75, 39, 114, 59, 106, 43, 68, 74, 68};
-                      path.moveTo(p[0], p[1]);
-                      for (int i = 2; i < p.length; i += 2) path.lineTo(p[i], p[i + 1]);
-                      path.close();
-                  }
-                  @Override protected void onDraw(android.graphics.Canvas c) {
-                      c.scale(getWidth() / 124f, getHeight() / 124f);
-                      c.translate(2, 3);
-                      paint.setStyle(android.graphics.Paint.Style.FILL);
-                      paint.setColor(0xffffffff);
-                      c.drawPath(path, paint);
-                      paint.setStyle(android.graphics.Paint.Style.STROKE);
-                      paint.setStrokeWidth(6);
-                      paint.setColor(0xff000000);
-                      c.drawPath(path, paint);
-                  }
               }
 
               private void toggleKeyboard() {
@@ -575,7 +571,7 @@ jobs:
               }
 
               @Override public void onPointerCaptureChanged(boolean has) {
-                  if (cursor != null) cursor.setVisibility(has ? View.VISIBLE : View.GONE);
+                  if (cursor != null && !has) cursor.setVisibility(View.GONE);
               }
 
               /** Delta mouse diubah jadi posisi kursor di layar virtual. */
@@ -594,8 +590,9 @@ jobs:
                   }
                   cx = Math.max(0, Math.min(w - 1, cx + dx));
                   cy = Math.max(0, Math.min(h - 1, cy + dy));
-                  cursor.setX(cx * view.getWidth() / w - cursor.getWidth() * 2 / 124f);
-                  cursor.setY(cy * view.getHeight() / h - cursor.getHeight() * 3 / 124f);
+                  cursor.setX(cx * view.getWidth() / w - cursor.getWidth() * 0.25f);
+                  cursor.setY(cy * view.getHeight() / h - cursor.getHeight() * 0.25f);
+                  cursor.setVisibility(View.VISIBLE);
 
                   MotionEvent.PointerProperties p = new MotionEvent.PointerProperties();
                   p.id = 0;
@@ -675,5 +672,5 @@ jobs:
         run: gradle :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: VizkoStretch-v2.1.4
+          name: VizkoStretch-v2.1.5
           path: app/build/outputs/apk/debug/app-debug.apk
