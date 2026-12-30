@@ -1,4 +1,4 @@
-name: VizkoStretch v2.1.2
+name: VizkoStretch v2.1.4
 on:
   workflow_dispatch:
   push:
@@ -44,8 +44,8 @@ jobs:
                   applicationId 'com.vizko.stretch'
                   minSdk 30
                   targetSdk 34
-                  versionCode 212
-                  versionName '2.1.2'
+                  versionCode 214
+                  versionName '2.1.4'
               }
               buildFeatures { aidl true; buildConfig true }
               compileOptions {
@@ -94,7 +94,7 @@ jobs:
           import android.view.KeyEvent;
           interface IStretch {
               void destroy() = 16777114;
-              int create(in Surface s, int w, int h, int dpi) = 1;
+              int create(in Surface s, int w, int h, int dpi, float hz) = 1;
               void setSurface(in Surface s) = 2;
               String launch(String pkg, String component) = 3;
               void touch(in MotionEvent e) = 4;
@@ -147,7 +147,7 @@ jobs:
                   return (Context) at.getMethod("getSystemContext").invoke(thread);
               }
 
-              @Override public synchronized int create(Surface s, int w, int h, int dpi) {
+              @Override public synchronized int create(Surface s, int w, int h, int dpi, float hz) {
                   release();
                   try {
                       Constructor<DisplayManager> c = DisplayManager.class.getDeclaredConstructor(Context.class);
@@ -159,7 +159,13 @@ jobs:
                       if (Build.VERSION.SDK_INT >= 34) flags |= (1 << 14);
                       // jangan rebut fokus, supaya keyboard/mouse tetap masuk ke VizkoStretch
                       if (Build.VERSION.SDK_INT >= 35) flags |= (1 << 16);
-                      display = dm.createVirtualDisplay("VizkoStretch", w, h, dpi, s, flags);
+                      if (Build.VERSION.SDK_INT >= 34) {
+                          // samakan refresh rate layar virtual dengan layar HP
+                          display = dm.createVirtualDisplay(new VirtualDisplayConfig.Builder("VizkoStretch", w, h, dpi)
+                                  .setFlags(flags).setSurface(s).setRequestedRefreshRate(hz).build());
+                      } else {
+                          display = dm.createVirtualDisplay("VizkoStretch", w, h, dpi, s, flags);
+                      }
                       id = display.getDisplay().getDisplayId();
                   } catch (Throwable t) {
                       Throwable r = t;
@@ -360,7 +366,7 @@ jobs:
               private int w, h;
               private float cx, cy;
               private boolean wantCapture = true;
-              private TextView cursor;
+              private View cursor;
               private View typer;
               private Shizuku.UserServiceArgs args;
 
@@ -378,6 +384,9 @@ jobs:
                   h = getIntent().getIntExtra("h", 720);
                   getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                   WindowManager.LayoutParams lp = getWindow().getAttributes();
+                  float max = 60;
+                  for (Display.Mode mode : getDisplay().getSupportedModes()) max = Math.max(max, mode.getRefreshRate());
+                  lp.preferredRefreshRate = max;
                   lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
                   getWindow().setAttributes(lp);
                   getWindow().setDecorFitsSystemWindows(false);
@@ -421,13 +430,10 @@ jobs:
                   typer = new Typer(this);
                   root.addView(typer, new FrameLayout.LayoutParams(1, 1));
                   getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING);
-                  cursor = new TextView(this);
-                  cursor.setText("➤");
-                  cursor.setRotation(-135);
-                  cursor.setTextColor(0xffffffff);
-                  cursor.setShadowLayer(4, 0, 0, 0xff000000);
+                  cursor = new Arrow(this);
                   cursor.setVisibility(View.GONE);
-                  root.addView(cursor, new FrameLayout.LayoutParams(-2, -2));
+                  int size = (int) (28 * getResources().getDisplayMetrics().density);
+                  root.addView(cursor, new FrameLayout.LayoutParams(size, size));
                   setContentView(root);
 
                   args = new Shizuku.UserServiceArgs(new ComponentName(this, ShellService.class))
@@ -443,7 +449,10 @@ jobs:
                           return;
                       }
                       int dpi = Math.max(120, Math.min(w, h) * 160 / 360);
-                      service.create(surface, w, h, dpi);
+                      float hz = 60;
+                      for (Display.Mode mode : getDisplay().getSupportedModes()) hz = Math.max(hz, mode.getRefreshRate());
+                      surface.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+                      service.create(surface, w, h, dpi, hz);
                       started = true;
                       String out = service.launch(getIntent().getStringExtra("pkg"), getIntent().getStringExtra("cmp"));
                       if (out.contains("Error") || out.contains("Exception")) toast(out);
@@ -471,6 +480,30 @@ jobs:
                           props, coords, 0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
                   try { service.touch(m); } catch (Exception ignored) {}
                   m.recycle();
+              }
+
+              /** Kursor panah, ujungnya tepat di pojok kiri atas view (titik klik). */
+              private static class Arrow extends View {
+                  private final android.graphics.Paint paint = new android.graphics.Paint(1);
+                  private final android.graphics.Path path = new android.graphics.Path();
+                  Arrow(Context c) {
+                      super(c);
+                      float[] p = {0, 0, 0, 96, 23, 75, 39, 114, 59, 106, 43, 68, 74, 68};
+                      path.moveTo(p[0], p[1]);
+                      for (int i = 2; i < p.length; i += 2) path.lineTo(p[i], p[i + 1]);
+                      path.close();
+                  }
+                  @Override protected void onDraw(android.graphics.Canvas c) {
+                      c.scale(getWidth() / 124f, getHeight() / 124f);
+                      c.translate(2, 3);
+                      paint.setStyle(android.graphics.Paint.Style.FILL);
+                      paint.setColor(0xffffffff);
+                      c.drawPath(path, paint);
+                      paint.setStyle(android.graphics.Paint.Style.STROKE);
+                      paint.setStrokeWidth(6);
+                      paint.setColor(0xff000000);
+                      c.drawPath(path, paint);
+                  }
               }
 
               private void toggleKeyboard() {
@@ -561,8 +594,8 @@ jobs:
                   }
                   cx = Math.max(0, Math.min(w - 1, cx + dx));
                   cy = Math.max(0, Math.min(h - 1, cy + dy));
-                  cursor.setX(cx * view.getWidth() / w);
-                  cursor.setY(cy * view.getHeight() / h);
+                  cursor.setX(cx * view.getWidth() / w - cursor.getWidth() * 2 / 124f);
+                  cursor.setY(cy * view.getHeight() / h - cursor.getHeight() * 3 / 124f);
 
                   MotionEvent.PointerProperties p = new MotionEvent.PointerProperties();
                   p.id = 0;
@@ -642,5 +675,5 @@ jobs:
         run: gradle :app:assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
-          name: VizkoStretch-v2.1.2
+          name: VizkoStretch-v2.1.4
           path: app/build/outputs/apk/debug/app-debug.apk
